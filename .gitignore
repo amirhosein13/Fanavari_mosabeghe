@@ -1,0 +1,8 @@
+solver/build/
+solver/graphchamp
+results/
+**/results/
+GraphConnChampion/adjacents
+GraphConnChampion/msglist
+GraphConnChampion/adjacents.txt
+GraphConnChampion/msglist.txt
