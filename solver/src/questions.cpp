@@ -1,6 +1,7 @@
 // questions.cpp - drivers that print the answer of every question and write
 // the long lists (components, paths, rankings) into the output directory.
 #include "questions.hpp"
+#include "logspace.hpp"
 
 #include <numeric>
 #include <sys/stat.h>
@@ -669,5 +670,55 @@ void info_cmd(Ctx& c) {
   std::printf("n=%u m=%llu degree min/avg/max = %u / %.2f / %u, components %u (largest %u)\n", G.n,
               (unsigned long long)G.edges(), dmin, G.n ? 2.0 * G.edges() / G.n : 0.0, dmax, C.count,
               C.count ? C.size[C.by_size()[0]] : 0);
+  footer(t);
+}
+
+// ---------------------------------------------------------------- small-memory demos
+// Savitch (O(log^2 n) bits) and random walk (O(log n) bits) on the first --top
+// messages, checked against BFS. Hop distances (arrangement 1).
+void logspace_cmd(Ctx& c) {
+  header("small-memory algorithms: Savitch and random walk (vs BFS)");
+  Timer t;
+  Graph H = c.graph();
+  if (H.weighted) {
+    std::printf("graph is weighted: using hop distances (arrangement 1)\n");
+    H.weighted = false;
+    H.wt.clear();
+    H.maxw = 1;
+  }
+  auto msgs = load_messages(c.msgs, H.n, c.lo.base);
+  size_t k = std::min<size_t>(c.top, msgs.size());
+  u64 m = H.edges();
+  double nm = 4.0 * double(m) * double(std::max<u32>(1, H.n - 1)) * 10;  // 10 chunks of 4m(n-1): miss <= 2^-10
+  u64 walk_max = u64(std::min(nm, 2e8));
+  std::printf("n=%u m=%llu, %zu messages; Savitch budget %llu calls; walk limit %llu steps%s\n", H.n,
+              (unsigned long long)m, k, (unsigned long long)c.savitch_calls, (unsigned long long)walk_max,
+              walk_max < nm ? " (capped)" : "");
+  std::printf("BFS state: %.1f KB (dist array + queue)\n\n", (H.n * 12.0) / 1024);
+  std::printf("  %8s %8s %6s | %8s %12s %6s %9s | %8s %12s %6s\n", "src", "dst", "BFS", "Savitch", "calls",
+              "depth", "bits", "walk", "steps", "bits");
+  SSSP sp(H);
+  u64 bad = 0;
+  for (size_t i = 0; i < k; ++i) {
+    const Msg& q = msgs[i];
+    if (!q.valid) continue;
+    sp.run(q.s, NONE, &q.t, 1);
+    u64 d = sp.dist[q.t];
+    Timer ts;
+    SavitchResult S = savitch_distance(H, q.s, q.t, c.savitch_calls);
+    WalkResult W = random_walk_connect(H, q.s, q.t, walk_max, 12345 + i);
+    std::string sd = S.aborted ? "budget" : fmt_dist(S.dist);
+    if (!S.aborted && S.dist != d) ++bad;
+    if (W.reached && d == INF) ++bad;  // a walk can only find real connections
+    std::printf("  %8s %8s %6s | %8s %12llu %6u %9llu | %8s %12llu %6llu\n", c.lab(q.s).c_str(), c.lab(q.t).c_str(),
+                fmt_dist(d).c_str(), sd.c_str(), (unsigned long long)S.calls, S.max_depth,
+                (unsigned long long)S.state_bits, W.reached ? "linked" : (d == INF ? "no (ok)" : "no (miss)"),
+                (unsigned long long)W.steps, (unsigned long long)W.state_bits);
+  }
+  std::printf("\n%s\n", bad ? "MISMATCH with BFS!" : "every finished Savitch run equals BFS; every walk answer is consistent");
+  std::printf("Savitch: time n^{O(log n)} - finishes only on tiny graphs or when a path is found early;\n"
+              "         unreachable pairs exhaust the budget. Memory = recursion depth * 4 * log n bits.\n"
+              "random walk: one-sided error - 'linked' is always right, 'no' is wrong with probability <= 2^-10\n"
+              "(within the uncapped limit); memory = current vertex + step counter.\n");
   footer(t);
 }

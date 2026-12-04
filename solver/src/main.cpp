@@ -4,6 +4,8 @@
 #include <unistd.h>
 #include <random>
 
+#include "logspace.hpp"
+#include "neartree.hpp"
 #include "questions.hpp"
 
 unsigned g_threads = std::max(1u, std::thread::hardware_concurrency());
@@ -22,7 +24,8 @@ void usage() {
       "  q7   both parts of 1-7                   q8   1-8 shortest path of every message\n"
       "  q9   1-9 benchmark of shortest-path algorithms\n"
       "  all  every question in turn              info graph statistics\n"
-      "  gen  write a random test graph           selftest  compare all algorithms with brute force\n\n"
+      "  gen  write a random test graph           selftest  compare all algorithms with brute force\n"
+      "  logspace  Savitch + random-walk small-memory demos on the first --top messages, vs BFS\n\n"
       "options:\n"
       "  -a FILE        adjacency matrix (default adjacents.txt), upper-triangular or full\n"
       "  -m FILE        message list (default msglist.txt)\n"
@@ -43,9 +46,12 @@ void usage() {
       "  --verify       cross-check answers by brute force where feasible\n"
       "  --demo         1-6: run the counter-examples (P11 + P3, broom)\n"
       "  --serial       1-9: run every method on one thread\n"
-      "  --top K        rows to print in rankings (default 10)\n\n"
+      "  --top K        rows to print in rankings (default 10)\n"
+      "  --method M     centre/median engine: auto (default), neartree, bounding, all\n"
+      "  --savitch-calls N  logspace: Savitch call budget per message (default 5e7)\n\n"
       "gen options: --n N --p P | --deg D  [--maxw W] [--format tri|full|edges] [--k MSGS] [--seed S]\n"
-      "             [--blocks B] (B separate random blocks) ; writes -a FILE and -m FILE\n");
+      "             [--blocks B] (B separate random blocks) [--tree-extra F] (random tree + F edges)\n"
+      "             writes -a FILE and -m FILE\n");
 }
 
 // ------------------------------------------------------------------ gen
@@ -55,6 +61,7 @@ struct GenOpt {
   u32 maxw = 1, blocks = 1;
   std::string format = "tri";
   u64 k = 1000, seed = 1;
+  long tree_extra = -1;  // >= 0: random tree plus this many extra edges
 };
 
 void gen(const Ctx& c, const GenOpt& o) {
@@ -65,6 +72,15 @@ void gen(const Ctx& c, const GenOpt& o) {
   for (u64 i = 0; i < n; ++i) block[i] = u32(i * o.blocks / n);
   std::uniform_int_distribution<u32> W(1, std::max(1u, o.maxw));
   std::vector<Edge> e;
+  if (o.tree_extra >= 0) {  // random recursive tree plus F random extra edges
+    p = 0;
+    std::uniform_int_distribution<u64> V(0, n - 1);
+    for (u64 i = 1; i < n; ++i) e.push_back({u32(std::uniform_int_distribution<u64>(0, i - 1)(rng)), u32(i), W(rng)});
+    for (long k = 0; k < o.tree_extra; ++k) {
+      u32 a = u32(V(rng)), b = u32(V(rng));
+      if (a != b) e.push_back({std::min(a, b), std::max(a, b), W(rng)});
+    }
+  }
   // geometric skipping: O(n + m) even for sparse graphs
   if (p > 0) {
     std::uniform_real_distribution<double> U(0, 1);
@@ -262,6 +278,36 @@ void selftest(int rounds) {
       check(Md.median_S == bs && s[Md.median] == bs, "pruned median", seed);
     }
 
+    // near-tree algorithm on every component and on a random near-tree graph
+    {
+      auto nt_check = [&](const Graph& H) {
+        std::vector<u64> e, s;
+        neartree_all(H, e, s);
+        CompMetrics A;
+        metrics_all(H, A);
+        check(e == A.ecc && s == A.S, "near-tree algorithm (all ecc and transmissions)", seed);
+      };
+      if (!g.weighted)
+        for (u32 id = 0; id < C.count; ++id) nt_check(induced(g, mem[id]));
+      u32 nn = 1 + rng() % 60, extra = rng() % 6;
+      std::vector<Edge> te;
+      for (u32 i = 1; i < nn; ++i) te.push_back({u32(rng() % i), i, 1});
+      if (rng() % 4 == 0 && nn >= 3) te.push_back({0, nn - 1, 1});  // long cycle
+      for (u32 k = 0; k < extra; ++k) {
+        u32 a = rng() % nn, b = rng() % nn;
+        if (a != b) te.push_back({a, b, 1});
+      }
+      nt_check(build_graph(nn, te, false));
+      if (nn >= 3) {  // pure cycle with pendant paths
+        std::vector<Edge> ce;
+        u32 cl = 3 + rng() % (nn - 2 > 0 ? nn - 2 : 1);
+        cl = std::min(cl, nn);
+        for (u32 i = 0; i < cl; ++i) ce.push_back({i, (i + 1) % cl, 1});
+        for (u32 i = cl; i < nn; ++i) ce.push_back({u32(rng() % i), i, 1});
+        nt_check(build_graph(nn, ce, false));
+      }
+    }
+
     // 1-3 formulas against brute force on two components of different graphs
     {
       u32 n2 = 1 + rng() % 9;
@@ -372,6 +418,21 @@ void selftest(int rounds) {
         check(ok, method_name(m), seed);
       }
     }
+    // small-memory demos on tiny graphs (hop distances)
+    if (n <= 10) {
+      Graph h = g;
+      h.weighted = false;
+      h.wt.clear();
+      h.maxw = 1;
+      auto Dh = floyd(h);
+      for (u32 s = 0; s < n; s += 3)
+        for (u32 t2 = 0; t2 < n; t2 += 2) {
+          SavitchResult S = savitch_distance(h, s, t2, ~0ULL);
+          check(!S.aborted && S.dist == Dh[s][t2], "Savitch distance", seed);
+          WalkResult W = random_walk_connect(h, s, t2, 4000000, seed + s * 31 + t2);
+          check(W.reached == (Dh[s][t2] != INF), "random-walk connectivity", seed);
+        }
+    }
   }
   std::printf("selftest: %s (%d failures) in %.2f s\n", failures ? "FAILED" : "all checks passed", failures, t.sec());
 }
@@ -421,7 +482,14 @@ int main(int argc, char** argv) {
     else if (a == "--k") go.k = std::stoull(val());
     else if (a == "--seed") go.seed = std::stoull(val());
     else if (a == "--blocks") go.blocks = std::max(1u, u32(std::stoul(val())));
+    else if (a == "--savitch-calls") c.savitch_calls = std::stoull(val());
     else if (a == "--rounds") rounds = std::stoi(val());
+    else if (a == "--method") {
+      g_method = val();
+      if (g_method != "auto" && g_method != "neartree" && g_method != "bounding" && g_method != "all")
+        die("--method must be auto, neartree, bounding or all");
+    }
+    else if (a == "--tree-extra") go.tree_extra = std::stol(val());
     else die("unknown option '%s' (see graphchamp --help)", a.c_str());
   }
   if (c.bridge_w == 0) die("--bridge-w must be positive");
@@ -438,6 +506,7 @@ int main(int argc, char** argv) {
   else if (cmd == "q8") q8(c);
   else if (cmd == "q9") q9(c);
   else if (cmd == "info") info_cmd(c);
+  else if (cmd == "logspace") logspace_cmd(c);
   else if (cmd == "gen") gen(c, go);
   else if (cmd == "selftest") { g_threads = std::min(g_threads, 4u); selftest(rounds); return failures != 0; }
   else if (cmd == "all") {

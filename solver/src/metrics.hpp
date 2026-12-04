@@ -29,5 +29,11 @@ void metrics_bounding(const Graph& C, bool need_radius, bool need_diam, CompMetr
 // Exact median with lower-bound pruning (degree bound + pivot triangle bounds).
 void metrics_median(const Graph& C, CompMetrics& M);
 
+// Near-tree algorithm (unweighted): exact ecc and S of every vertex in O(f (n+m)).
+void metrics_neartree(const Graph& C, CompMetrics& M);
+
+// "auto" | "neartree" | "bounding" | "all"  (command line --method)
+extern std::string g_method;
+
 // Convenience: everything exact when want_all, otherwise bounding + pruned median.
 CompMetrics compute_metrics(const Graph& C, bool want_all, bool need_diam, u32 budget = 32);

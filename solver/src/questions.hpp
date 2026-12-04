@@ -17,6 +17,7 @@ struct Ctx {
   u32 small = 3000;            // components up to this size get exact all-pairs metrics
   u32 fw_limit = 1500;         // Floyd-Warshall only up to this n in 1-9
   u32 budget = 32;             // Takes-Kosters single-source runs before batching
+  u64 savitch_calls = 50000000; // logspace: Savitch call budget per message
 
   std::string lab(u32 v) const { return std::to_string(u64(v) + lo.base); }
   const Graph& graph();
@@ -41,3 +42,4 @@ void q7b(Ctx&);
 void q8(Ctx&);
 void q9(Ctx&);
 void info_cmd(Ctx&);
+void logspace_cmd(Ctx&);

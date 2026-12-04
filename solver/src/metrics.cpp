@@ -1,6 +1,8 @@
 // metrics.cpp
 #include "metrics.hpp"
 
+#include "neartree.hpp"
+
 #include <mutex>
 #include <numeric>
 
@@ -66,6 +68,30 @@ void metrics_all(const Graph& C, CompMetrics& M) {
   M.have_radius = M.have_diam = M.have_median = M.have_all = true;
   M.method = C.weighted ? "exact: Dijkstra(Dial) from every vertex, parallel"
                         : "exact: bit-parallel 64-source BFS from every vertex, parallel";
+  M.secs += timer.sec();
+}
+
+std::string g_method = "auto";
+
+void metrics_neartree(const Graph& C, CompMetrics& M) {
+  Timer timer;
+  M.n = C.n;
+  M.m = C.edges();
+  NearTreeInfo I = neartree_all(C, M.ecc, M.S);
+  M.sssp_runs += I.searches;
+  M.radius = INF; M.diameter = 0; M.median_S = INF; M.wiener = 0;
+  for (u32 v = 0; v < C.n; ++v) {
+    if (M.ecc[v] < M.radius) { M.radius = M.ecc[v]; M.center = v; }
+    M.diameter = std::max(M.diameter, M.ecc[v]);
+    if (M.S[v] < M.median_S) { M.median_S = M.S[v]; M.median = v; }
+    M.wiener += M.S[v];
+  }
+  M.wiener /= 2;
+  M.have_radius = M.have_diam = M.have_median = M.have_all = true;
+  char b[200];
+  std::snprintf(b, sizeof b, "near-tree algorithm: f=%llu, 2-core %u, branch vertices %u, chains %u -> %llu BFS for all n",
+                (unsigned long long)I.f, I.core, I.branch, I.chains, (unsigned long long)I.searches);
+  M.method = b;
   M.secs += timer.sec();
 }
 
@@ -271,7 +297,15 @@ CompMetrics compute_metrics(const Graph& C0, bool want_all, bool need_diam, u32 
   if (C0.weighted) pruned = prune_heavy(C0, 8, &removed);
   const Graph& C = C0.weighted ? pruned : C0;
   double tp = timer.sec();
-  if (want_all) {
+  bool nt = false;
+  if (!C.weighted && g_method != "bounding" && g_method != "all") {
+    if (g_method == "neartree") nt = true;
+    else nt = neartree_plan(C).searches <= C.n / 32;  // far fewer searches than all-pairs
+  }
+  if (g_method == "all") want_all = true;
+  if (nt) {
+    metrics_neartree(C, M);
+  } else if (want_all) {
     metrics_all(C, M);
   } else {
     metrics_bounding(C, true, need_diam, M, budget);
